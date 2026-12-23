@@ -1,5 +1,5 @@
 // Offline cache. Bump VERSION when files change so phones pick up the update.
-const VERSION = "ebb-4";
+const VERSION = "ebb-5";
 const FILES = ["./", "index.html", "styles.css", "model.js", "app.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png",
   "v1/", "v1/index.html", "v1/app.js", "v1/styles.css"];

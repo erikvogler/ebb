@@ -15,7 +15,7 @@ const PLACES = [
   ["Madrid", 40.42, -3.7], ["Lisbon", 38.72, -9.14], ["Rome", 41.9, 12.5], ["Athens", 37.98, 23.73],
   ["Dubai", 25.2, 55.27], ["New York", 40.71, -74.01], ["Los Angeles", 34.05, -118.24], ["Tokyo", 35.68, 139.69],
 ];
-const defaults = { need: 8, autoClock: true, manualWake: 7, targetWake: 7, followLog: false, place: { name: "Berlin", lat: 52.52, lon: 13.405 } };
+const defaults = { need: 8, autoClock: true, manualWake: 7, targetWake: 7, followLog: false, theme: "auto", place: { name: "Berlin", lat: 52.52, lon: 13.405 } };
 let state = { entries: [], settings: { ...defaults } };
 
 const SHORT = {
@@ -45,6 +45,17 @@ function load() {
   } catch (_) { /* start fresh */ }
   sortEntries();
 }
+
+// ---------- appearance ----------
+const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
+function applyTheme() {
+  const pref = params.get("theme") || state.settings.theme || "auto";
+  const dark = pref === "dark" || (pref === "auto" && darkQuery.matches);
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = dark ? "#111316" : "#f3f4ef";
+}
+darkQuery.addEventListener?.("change", () => applyTheme());
 // Safari can refuse website storage (e.g. "Block All Cookies"); never fail silently.
 let storageOK = true;
 function storageAvailable() {
@@ -283,7 +294,7 @@ function nightsChart(days, need) {
   const slot = W / days.length, bw = Math.min(14, slot * 0.56);
   let s = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Sleep per night, last 14 days">
     <defs><pattern id="hatch2" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-      <line x1="0" y1="0" x2="0" y2="4" stroke="#15181c" stroke-width="1"/></pattern></defs>`;
+      <line x1="0" y1="0" x2="0" y2="4" stroke="var(--ink)" stroke-width="1"/></pattern></defs>`;
   days.forEach((d, i) => {
     const cx = slot * i + slot / 2;
     if (d.hours) {
@@ -494,6 +505,14 @@ function renderSettings() {
     <button class="row action" data-action="locate">Use my current location</button>
     <p class="note" id="locate-note">Ebb uses your location only on this phone, to work out sunrise and sunset for the daylight advice. Times follow the phone's time zone, so pick the place you're in.</p></section>`;
 
+  const th = s.theme || "auto";
+  h += `<section class="section"><h2>Appearance</h2>
+    <div class="seg theme" role="radiogroup" aria-label="Appearance">
+      ${[["auto", "Auto"], ["light", "Light"], ["dark", "Dark"]].map(([v, l]) =>
+        `<button data-theme-pick="${v}" class="${th === v ? "on" : ""}" role="radio" aria-checked="${th === v}">${l}</button>`).join("")}
+    </div>
+    <p class="note">Auto follows your iPhone's light or dark setting.</p></section>`;
+
   h += `<section class="section"><h2>Data</h2>
     <button class="row action" data-action="export">Export backup</button>
     <button class="row action" data-action="import">Restore from backup</button>
@@ -501,7 +520,7 @@ function renderSettings() {
     <p class="note">Everything stays on this phone, in Safari's storage. Clearing Safari's website data deletes it, so export a backup now and then.</p>
     <input type="file" id="import-file" accept="application/json,.json" hidden></section>`;
 
-  h += `<section class="section"><h2>Compare</h2><a class="row action" href="v1/">Open version 1 (dark)</a>
+  h += `<section class="section"><h2>Compare</h2><a class="row action" href="v1/">Open version 1</a>
     <p class="note">The first design, kept for comparison. It shares your logged nights with this version.</p></section>`;
 
   h += `<section class="section"><h2>How it works</h2><p class="note">Sleep pressure builds while you're awake and drains while you sleep. A body-clock rhythm anchored to your usual wake time adds a late-morning peak, an afternoon dip and a second wind in the evening. Short nights and sleep debt lower the whole curve. The melatonin window opens about 15½ hours after your usual wake time. Estimates, not medical advice.</p></section>`;
@@ -632,6 +651,8 @@ document.getElementById("tabbar").addEventListener("click", ev => {
 document.getElementById("view").addEventListener("click", ev => {
   const edit = ev.target.closest("[data-edit]");
   if (edit) { const e = state.entries.find(x => x.id === edit.dataset.edit); if (e) openSheet(e); return; }
+  const pick = ev.target.closest("[data-theme-pick]");
+  if (pick) { state.settings.theme = pick.dataset.themePick; save(); applyTheme(); render(); return; }
   const a = ev.target.closest("[data-action]");
   if (!a) return;
   const s = state.settings;
@@ -740,6 +761,7 @@ function importData(file) {
 // ---------- start ----------
 if (!DEMO) storageOK = storageAvailable();
 load();
+applyTheme();
 const initial = (location.hash || "").slice(1);
 if (["today", "sleep", "settings"].includes(initial)) tab = initial;
 render();
