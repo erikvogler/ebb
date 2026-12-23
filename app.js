@@ -45,7 +45,31 @@ function load() {
   } catch (_) { /* start fresh */ }
   sortEntries();
 }
-function save() { sortEntries(); if (!DEMO) localStorage.setItem(STORE_KEY, JSON.stringify(state)); }
+// Safari can refuse website storage (e.g. "Block All Cookies"); never fail silently.
+let storageOK = true;
+function storageAvailable() {
+  try { localStorage.setItem("ebb-test", "1"); localStorage.removeItem("ebb-test"); return true; } catch (_) { return false; }
+}
+function save() {
+  sortEntries();
+  if (DEMO) return true;
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); storageOK = true; }
+  catch (_) { storageOK = false; }
+  return storageOK;
+}
+
+function problemBanner() {
+  if (storageOK) return "";
+  return `<div class="problem" role="alert"><b>Your nights can't be saved on this phone.</b>
+    Safari is blocking website data, so entries disappear when Ebb closes. On the iPhone: Settings › Apps › Safari, turn off “Block All Cookies”, then open Ebb again.</div>`;
+}
+
+// Show unexpected errors instead of failing silently.
+window.addEventListener("error", e => {
+  let el = document.getElementById("crash");
+  if (!el) { el = document.createElement("div"); el.id = "crash"; el.className = "problem crash"; el.setAttribute("role", "alert"); document.body.appendChild(el); }
+  el.innerHTML = `<b>Something went wrong.</b> ${esc(e.message || "Unknown error")} (line ${e.lineno || "?"}). Reload the page; if it keeps happening, send this text along.`;
+});
 function sortEntries() { state.entries.sort((a, b) => b.wake - a.wake); }
 
 function demoState() {
@@ -468,7 +492,7 @@ function renderSettings() {
 
 function render() {
   const view = document.getElementById("view");
-  view.innerHTML = tab === "today" ? renderToday() : tab === "sleep" ? renderSleep() : renderSettings();
+  view.innerHTML = problemBanner() + (tab === "today" ? renderToday() : tab === "sleep" ? renderSleep() : renderSettings());
   document.querySelectorAll(".tab").forEach(b => {
     const on = b.dataset.tab === tab;
     b.classList.toggle("active", on);
@@ -508,7 +532,7 @@ function bindScrub() {
 
 // ---------- add / edit sheet ----------
 let sheet = null;
-function roundedNow() { const t = now().getTime(); return new Date(Math.round(t / 300e3) * 300e3); }
+function roundedNow() { const t = now().getTime(); return new Date(Math.floor(t / 300e3) * 300e3); }
 function defaultWake() { const n = roundedNow(); const usual = atHour(n, wakeHour()); return n - usual > 1.5 * HOUR ? usual : n; }
 
 function openSheet(entry) {
@@ -571,6 +595,7 @@ function saveSheet() {
   const i = state.entries.findIndex(e => e.id === entry.id);
   if (i >= 0) state.entries[i] = entry; else state.entries.push(entry);
   save(); closeSheet(); render();
+  if (!storageOK) window.scrollTo(0, 0);
 }
 
 // ---------- events ----------
@@ -682,6 +707,7 @@ function importData(file) {
 }
 
 // ---------- start ----------
+if (!DEMO) storageOK = storageAvailable();
 load();
 const initial = (location.hash || "").slice(1);
 if (["today", "sleep", "settings"].includes(initial)) tab = initial;

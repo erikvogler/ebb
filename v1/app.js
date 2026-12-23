@@ -39,7 +39,8 @@ function load() {
 function save() {
   sortEntries();
   if (DEMO) return;
-  localStorage.setItem(STORE_KEY, JSON.stringify(state));
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); }
+  catch (_) { alert("Couldn't save on this phone: Safari is blocking website data. Settings › Apps › Safari, turn off “Block All Cookies”."); }
 }
 function sortEntries() { state.entries.sort((a, b) => b.wake - a.wake); }
 
@@ -320,7 +321,7 @@ function render() {
 // ---------- add / edit sheet ----------
 let sheet = null; // { id?, mode, hours, wake, bed, quality }
 
-function roundedNow() { const t = now().getTime(); return new Date(Math.round(t / 300e3) * 300e3); }
+function roundedNow() { const t = now().getTime(); return new Date(Math.floor(t / 300e3) * 300e3); }
 
 /** Default wake time for a new entry: now, unless it's well past the usual wake time (logging later in the day). */
 function defaultWake() {
