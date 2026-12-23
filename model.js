@@ -238,7 +238,7 @@ function forecast(day, entries, need, wakeHour, place) {
     caffeineCutoff: melStart - 8 * HOUR,
     // Activity windows overlap the energy zones, so they live outside `zones`.
     training: trainEnd - trainStart >= 30 * 60e3 ? { start: trainStart, end: trainEnd } : null,
-    ...morningLight(w0, dayStart, place),
+    ...morningLight(w0, dayStart, place, habitualWake.getTime()),
     hardTrainingBy: idealBedtime - 2 * HOUR,
   };
 }
@@ -247,7 +247,7 @@ function forecast(day, entries, need, wakeHour, place) {
  * How steady the wake-up time is: RMS deviation (minutes) of the last 7 main sleeps
  * from their circular mean, plus the weekend shift when both kinds of day are present.
  */
-function wakeConsistency(entries, asOf, nights = 7) {
+function wakeConsistency(entries, asOf, nights = 7, target = null) {
   const from = asOf - 21 * 24 * HOUR;
   const byDay = new Map();
   for (const e of entries) {
@@ -259,42 +259,55 @@ function wakeConsistency(entries, asOf, nights = 7) {
   const recent = [...byDay.keys()].sort((a, b) => b - a).slice(0, nights).map(k => byDay.get(k));
   if (recent.length < 3) return null;
   const mean = typicalWakeHour(recent, asOf, 7);
+  const ref = target == null ? mean : target; // deviations are measured from the target when one is set
   const points = recent.map(e => {
     const h = hourOfDay(e.wake);
-    const dev = ((h - mean + 36) % 24) - 12; // hours, -12..12
+    const dev = ((h - ref + 36) % 24) - 12; // hours, -12..12
     const dow = e.wake.getDay();
-    return { day: startOfDay(e.wake), hour: h, dev, weekend: dow === 0 || dow === 6 };
+    return { day: startOfDay(e.wake), hour: h, dev, weekend: dow === 0 || dow === 6, early: !!e.earlyWake };
   });
   const spread = Math.sqrt(points.reduce((s, p) => s + p.dev * p.dev, 0) / points.length) * 60;
   const we = points.filter(p => p.weekend), wd = points.filter(p => !p.weekend);
   const avg = a => a.reduce((s, p) => s + p.dev, 0) / a.length;
   const weekendShift = we.length && wd.length ? (avg(we) - avg(wd)) * 60 : null;
+  const meanOffset = avg(points) * 60;
+  const isTarget = target != null;
   let level;
-  if (spread <= 30) level = { title: "Steady", advice: "Your body clock has a firm anchor. Keep it up, weekends included." };
-  else if (spread <= 60) level = { title: "Fairly steady", advice: "Close. Waking within 30 minutes of the same time every day makes the forecast and your evenings more reliable." };
-  else level = { title: "Irregular", advice: "Your wake-up time moves a lot, which shifts your whole rhythm. Pick one wake time and keep it within 30 minutes, weekends too." };
-  return { mean, spread, points, weekendShift, level };
+  if (spread <= 30) level = { title: isTarget ? "On target" : "Steady",
+    advice: isTarget ? "You're getting up close to your target. Keep it, weekends included." : "Your body clock has a firm anchor. Keep it up, weekends included." };
+  else if (spread <= 60) level = { title: isTarget ? "Near target" : "Fairly steady",
+    advice: "Close. Getting up within 30 minutes of the same time every day makes the forecast and your evenings more reliable." };
+  else level = { title: isTarget ? "Off target" : "Irregular",
+    advice: isTarget ? "Many mornings are far from your target. Keep getting up at the target time, even after a bad night: that's what steadies sleep over the following weeks."
+      : "Your wake-up time moves a lot, which shifts your whole rhythm. Pick one wake time and keep it within 30 minutes, weekends too." };
+  return { mean, ref, isTarget, spread, meanOffset, points, weekendShift, level, early: points.filter(p => p.early).length };
 }
 
 /**
  * When to get outdoor light. Without a place: the first 90 minutes after waking.
  * With a place: from sunrise (or waking, if later); before sunrise, bright light indoors.
  */
-function morningLight(wake, dayStart, place) {
-  if (!place) return { sun: null, daylight: { start: wake, end: wake + 1.5 * HOUR }, lampUntil: null };
+function morningLight(wake, dayStart, place, habitualWake) {
+  // Up well before the usual/target time: bright light this early would pull the clock even earlier,
+  // so light advice starts shortly before the target and the time before it stays dim.
+  const early = habitualWake != null && wake < habitualWake - 0.75 * HOUR;
+  const from = early ? habitualWake - 0.5 * HOUR : wake;
+  const base = { lampFrom: from, dimUntil: early ? from : null };
+  if (!place) return { ...base, sun: null, daylight: { start: from, end: from + 1.5 * HOUR }, lampUntil: null };
   const sun = sunTimes(dayStart, place.lat, place.lon);
-  if (sun.polar === "day") return { sun, daylight: { start: wake, end: wake + 1.5 * HOUR }, lampUntil: null };
-  if (sun.polar === "night") return { sun, daylight: null, lampUntil: wake + 1.5 * HOUR };
-  const start = Math.max(wake, sun.sunrise);
-  if (start - wake > 3 * HOUR || start >= sun.sunset) {
-    // sun comes too late to anchor the morning: lamp after waking, outdoors around midday
+  if (sun.polar === "day") return { ...base, sun, daylight: { start: from, end: from + 1.5 * HOUR }, lampUntil: null };
+  if (sun.polar === "night") return { ...base, sun, daylight: null, lampUntil: from + 1.5 * HOUR };
+  const start = Math.max(from, sun.sunrise);
+  if (start - from > 3 * HOUR || start >= sun.sunset) {
+    // sun comes too late to anchor the morning: lamp after getting up, outdoors around midday
     const mid = (sun.sunrise + sun.sunset) / 2;
-    return { sun, daylight: { start: mid - 0.5 * HOUR, end: mid + 0.5 * HOUR, late: true }, lampUntil: wake + 1.5 * HOUR };
+    return { ...base, sun, daylight: { start: mid - 0.5 * HOUR, end: mid + 0.5 * HOUR, late: true }, lampUntil: from + 1.5 * HOUR };
   }
   return {
+    ...base,
     sun,
     daylight: { start, end: Math.min(start + HOUR, sun.sunset) },
-    lampUntil: sun.sunrise > wake + 10 * 60e3 ? sun.sunrise : null,
+    lampUntil: sun.sunrise > from + 10 * 60e3 ? sun.sunrise : null,
   };
 }
 

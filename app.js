@@ -15,7 +15,7 @@ const PLACES = [
   ["Madrid", 40.42, -3.7], ["Lisbon", 38.72, -9.14], ["Rome", 41.9, 12.5], ["Athens", 37.98, 23.73],
   ["Dubai", 25.2, 55.27], ["New York", 40.71, -74.01], ["Los Angeles", 34.05, -118.24], ["Tokyo", 35.68, 139.69],
 ];
-const defaults = { need: 8, autoClock: true, manualWake: 7, place: { name: "Berlin", lat: 52.52, lon: 13.405 } };
+const defaults = { need: 8, autoClock: true, manualWake: 7, targetWake: 7, followLog: false, place: { name: "Berlin", lat: 52.52, lon: 13.405 } };
 let state = { entries: [], settings: { ...defaults } };
 
 const SHORT = {
@@ -79,15 +79,19 @@ function demoState() {
   const entries = durations.map((h, k) => {
     const day = addDays(base, -k), dow = day.getDay();
     const wake = atHour(day, dow === 0 || dow === 6 ? 8.4 + ((k * 3) % 4) * 0.1 : 7 + ((k * 7) % 5) * 0.1);
+    if (k === 0 && params.has("early")) return { id: "d0", bed: atHour(day, 1), wake: atHour(day, 5), quality: 2, earlyWake: true };
     return { id: "d" + k, bed: new Date(wake - h * HOUR), wake, quality: quality[k] };
   });
   if (params.get("unlogged") !== null) entries.shift();
   return { entries, settings: { ...defaults } };
 }
 
-const wakeHour = () => state.settings.autoClock
-  ? typicalWakeHour(state.entries, now(), state.settings.manualWake)
-  : state.settings.manualWake;
+// The target wake time anchors the rhythm; single early or late mornings don't move it.
+const targetHour = () => state.settings.targetWake ?? state.settings.manualWake ?? 7;
+const wakeHour = () => state.settings.followLog
+  ? typicalWakeHour(state.entries, now(), targetHour())
+  : targetHour();
+const suggestEarly = w => hourOfDay(w) >= 2 && w < atHour(w, targetHour()) - 0.75 * HOUR;
 
 function currentForecast() {
   const t = now();
@@ -189,7 +193,10 @@ function drawDay(fc, t) {
   // activity windows as dimension lines under the ruler
   const dimY = base + 46;
   const dims = [];
-  if (fc.daylight) dims.push([fc.daylight.late ? "Midday light" : "Daylight", fc.daylight.start, Math.min(fc.daylight.end, fc.end)]);
+  // Midday light is left out of the chart (the sun field already shows it); a morning
+  // daylight walk is only drawn when its label stays clear of the training window.
+  if (fc.daylight && !fc.daylight.late && !(fc.training && x(fc.training.start) - x(Math.min(fc.daylight.end, fc.end)) < 90))
+    dims.push(["Daylight", fc.daylight.start, Math.min(fc.daylight.end, fc.end)]);
   if (fc.training) dims.push(["Training", fc.training.start, fc.training.end]);
   for (const [label, a, b] of dims) {
     const x1 = x(a), x2 = x(b), narrow = x2 - x1 < 64;
@@ -219,6 +226,7 @@ function placeMarker(t, scrubbing) {
 }
 
 function shortFor(fc, kind, t) {
+  if (kind === "grogginess" && fc.dimUntil && t < fc.dimUntil) return "let it wear off: lights low, water, easy tasks";
   if (kind === "grogginess" && fc.lampUntil && t < fc.lampUntil) return "let it wear off: bright light, water, easy tasks";
   return SHORT[kind];
 }
@@ -307,18 +315,20 @@ function wakeChart(wc) {
     const cy = top + i * row + row / 2;
     s += `<line x1="${L}" x2="${W - 6}" y1="${cy}" y2="${cy}" stroke="var(--rule)"/>`;
     s += `<text x="0" y="${cy + 4}">${p.day.toLocaleDateString("en-GB", { weekday: "short", day: "numeric" })}</text>`;
+    if (p.early) s += `<circle cx="${x(p.dev)}" cy="${cy}" r="9" fill="none" stroke="var(--alert)" stroke-width="1.5"/>`;
     s += `<circle cx="${x(p.dev)}" cy="${cy}" r="5" fill="${p.weekend ? "var(--paper)" : "var(--ink)"}" stroke="var(--ink)" stroke-width="1.6"/>`;
   });
   s += `<line x1="${L}" x2="${W - 6}" y1="${axisY}" y2="${axisY}" stroke="var(--ink)" stroke-width="1.5"/>`;
   for (let d = -R; d <= R + 1e-9; d += 0.5) {
     const major = Math.abs(d) < 1e-9 || Math.abs(Math.abs(d) - R) < 1e-9;
     s += `<line x1="${x(d)}" x2="${x(d)}" y1="${axisY}" y2="${axisY + (major ? 7 : 4)}" stroke="var(--ink)"/>`;
-    if (major) s += `<text x="${x(d)}" y="${axisY + 21}" text-anchor="${d < 0 ? "start" : d > 0 ? "end" : "middle"}" ${d === 0 ? 'class="usual"' : ""}>${hm(atHour(base, wc.mean + d))}${d === 0 ? " usual" : ""}</text>`;
+    if (major) s += `<text x="${x(d)}" y="${axisY + 21}" text-anchor="${d < 0 ? "start" : d > 0 ? "end" : "middle"}" ${d === 0 ? 'class="usual"' : ""}>${hm(atHour(base, wc.ref + d))}${d === 0 ? (wc.isTarget ? " target" : " usual") : ""}</text>`;
   }
   s += `</svg>`;
   s += `<p class="legend"><svg viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.5" fill="var(--ink)" stroke="var(--ink)" stroke-width="1.5"/></svg>weekday
     <svg viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.5" fill="var(--paper)" stroke="var(--ink)" stroke-width="1.5"/></svg>weekend
-    <i class="band"></i>within 30 min</p>`;
+    <i class="band"></i>within 30 min${wc.early ? `
+    <svg viewBox="0 0 12 12"><circle cx="6" cy="6" r="5" fill="none" stroke="var(--alert)" stroke-width="1.5"/></svg>woke early` : ""}</p>`;
   return s;
 }
 
@@ -350,12 +360,17 @@ function renderToday() {
 
   // the day, as a schedule
   const usual = atHour(t, wakeHour());
-  h += `<section class="section"><h2>Your day<span class="aside">woke ${hm(fc.wake)}${Math.abs(fc.wake - usual) > 20 * 60e3 ? `, usually ${hm(usual)}` : ""}</span></h2><div class="ruled">`;
+  h += `<section class="section"><h2>Your day<span class="aside">woke ${hm(fc.wake)}${Math.abs(fc.wake - usual) > 20 * 60e3 ? `, ${state.settings.followLog ? "usually" : "target"} ${hm(usual)}` : ""}</span></h2><div class="ruled">`;
   const rows = fc.zones.map(z => ({ title: ZONES[z.kind].title, start: z.start, end: z.end,
-    advice: z.kind === "grogginess" && fc.lampUntil
+    advice: z.kind === "grogginess" && fc.dimUntil
+      ? "Sleep inertia is still wearing off. Water helps; keep lights low and leave hard decisions for later."
+      : z.kind === "grogginess" && fc.lampUntil
       ? "Sleep inertia is still wearing off. Bright light and water help; leave hard decisions for later."
       : ZONES[z.kind].advice }));
-  if (fc.lampUntil) rows.push({ act: true, title: "Bright light indoors", start: fc.wake, end: fc.lampUntil,
+  if (fc.dimUntil) rows.push({ act: true, title: "Keep lights dim", start: fc.wake, end: fc.dimUntil,
+    hint: "up before your target time",
+    advice: `You're up well before your target. Bright light this early pulls your body clock even earlier, so keep lights low until about ${hm(fc.dimUntil)}.` });
+  if (fc.lampUntil) rows.push({ act: true, title: "Bright light indoors", start: fc.lampFrom || fc.wake, end: fc.lampUntil,
     hint: fc.sun && fc.sun.sunrise ? `still dark, sunrise ${hm(fc.sun.sunrise)}` : "the sun stays down today",
     advice: "It's still dark outside. Turn on bright lights or sit by a daylight lamp: light now tells your body clock the day has started." });
   if (fc.daylight) rows.push({ act: true, title: fc.daylight.late ? "Midday light" : "Daylight walk", start: fc.daylight.start, end: fc.daylight.end,
@@ -396,7 +411,7 @@ function renderToday() {
   if (last) {
     const diff = entryHours(last) - state.settings.need;
     h += `<section class="section"><h2>Last night ${fmtHours(entryHours(last))}<span class="aside">${hm(last.bed)}–${hm(last.wake)}</span></h2>
-      <p class="lede">${Math.abs(diff) < 0.25 ? "Right on your need." : diff > 0 ? `${fmtHours(diff)} more than you need.` : `${fmtHours(-diff)} short of your ${fmtHours(state.settings.need)}.`}</p></section>`;
+      <p class="lede">${Math.abs(diff) < 0.25 ? "Right on your need." : diff > 0 ? `${fmtHours(diff)} more than you need.` : `${fmtHours(-diff)} short of your ${fmtHours(state.settings.need)}.`}${last.earlyWake ? " Woke early and couldn't fall back asleep." : ""}</p></section>`;
   }
   return h;
 }
@@ -408,22 +423,26 @@ function renderSleep() {
   const logged = days.filter(d => d.hours);
   const avg = logged.length ? logged.reduce((s, d) => s + d.hours, 0) / logged.length : 0;
   const short = logged.filter(d => d.hours < state.settings.need - 0.25).length;
+  const earlyCount = state.entries.filter(e => e.earlyWake && t - e.wake < 14 * 24 * HOUR).length;
 
   let h = topbar(logButton);
   h += `<h1 class="page-title">Sleep</h1>`;
   h += logged.length
-    ? `<p class="lede">Averaging <b>${fmtHours(avg)}</b> over ${logged.length} nights, ${short} of them short. Sleep debt <b>${fmtHours(debt)}</b>.</p>`
+    ? `<p class="lede">Averaging <b>${fmtHours(avg)}</b> over ${logged.length} nights, ${short} of them short${earlyCount ? `, ${earlyCount} with an early wake-up` : ""}. Sleep debt <b>${fmtHours(debt)}</b>.</p>`
     : `<p class="lede">No nights logged yet.</p>`;
   h += `<section class="section"><h2>Last 14 nights<span class="aside"><i class="swatch" style="background:var(--ink)"></i>enough <i class="swatch" style="background:repeating-linear-gradient(45deg,var(--ink) 0 1px,transparent 1px 4px);margin-left:6px"></i>short</span></h2>
     <div style="margin-top:12px">${nightsChart(days, state.settings.need)}</div></section>`;
 
-  const wc = wakeConsistency(state.entries, t);
+  const wc = wakeConsistency(state.entries, t, 7, state.settings.followLog ? null : targetHour());
   if (wc) {
     const shift = wc.weekendShift;
+    const off = wc.meanOffset;
+    const offsetText = wc.isTarget && Math.abs(off) >= 20
+      ? ` On average you get up ${fmtHours(Math.abs(off) / 60)} ${off < 0 ? "earlier" : "later"} than your ${hm(atHour(t, wc.ref))} target.` : "";
     const shiftText = shift != null && Math.abs(shift) >= 30
       ? ` At weekends you wake about ${fmtHours(Math.abs(shift) / 60)} ${shift > 0 ? "later" : "earlier"} than on weekdays.` : "";
     h += `<section class="section"><h2>Wake-up time ±${Math.round(wc.spread)} min<span class="aside">${wc.level.title.toLowerCase()}</span></h2>
-      ${wakeChart(wc)}<p class="lede">${wc.level.advice}${shiftText}</p></section>`;
+      ${wakeChart(wc)}<p class="lede">${wc.level.advice}${offsetText}${shiftText}</p></section>`;
   } else {
     h += `<section class="section"><h2>Wake-up time</h2><p class="lede">Log at least 3 nights to see how steady your wake-up time is.</p></section>`;
   }
@@ -434,7 +453,7 @@ function renderSleep() {
     const hrs = entryHours(e), diff = hrs - state.settings.need;
     const dots = e.quality ? `<span class="dots" aria-label="Rested ${e.quality} of 5">${[1, 2, 3, 4, 5].map(i => `<i class="${i <= e.quality ? "on" : ""}"></i>`).join("")}</span>` : "<span></span>";
     h += `<button class="entry" data-edit="${esc(e.id)}">
-      <span class="d">${e.wake.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })}<small>${hm(e.bed)}–${hm(e.wake)}</small></span>
+      <span class="d">${e.wake.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })}<small>${hm(e.bed)}–${hm(e.wake)}${e.earlyWake ? " · woke early" : ""}</small></span>
       ${dots}
       <span class="h">${fmtHours(hrs)}<small>${diff >= -0.25 ? "enough" : `${fmtHours(-diff)} short`}</small></span>
     </button>`;
@@ -458,12 +477,11 @@ function renderSettings() {
       <button data-action="need-" aria-label="Less sleep need">${ICON.minus}</button><span class="val">${fmtHours(s.need)}</span><button data-action="need+" aria-label="More sleep need">${ICON.plus}</button>
     </div></div><p class="note">Most adults need 7–9 hours. Sleep debt is measured against this.</p></section>`;
 
-  h += `<section class="section"><h2>Body clock</h2>
-    <label class="row">Detect from my sleep log<span class="switch"><input type="checkbox" data-setting="autoClock" ${s.autoClock ? "checked" : ""}><span></span></span></label>
-    ${s.autoClock
-      ? `<div class="row">Usual wake time<span class="v">${hm(atHour(now(), wakeHour()))}</span></div>`
-      : `<label class="row">Usual wake time<input type="time" data-setting="manualWake" value="${hm(atHour(now(), s.manualWake))}"></label>`}
-    <p class="note">The curve and the melatonin window follow your usual wake time. With detection on, Ebb averages your last 7 wake-ups.</p></section>`;
+  h += `<section class="section"><h2>Wake-up target</h2>
+    <label class="row">Get up at<input type="time" data-setting="targetWake" value="${hm(atHour(now(), targetHour()))}"></label>
+    <label class="row">Follow my sleep log instead<span class="switch"><input type="checkbox" data-setting="followLog" ${s.followLog ? "checked" : ""}><span></span></span></label>
+    ${s.followLog ? `<div class="row">Detected wake time<span class="v">${hm(atHour(now(), wakeHour()))}</span></div>` : ""}
+    <p class="note">Your rhythm, the melatonin window and bedtime follow this time, not single early or late mornings. The day's curve still starts when you actually wake. Getting up at the same time every day, weekends included, is the strongest lever for steadier sleep.</p></section>`;
 
   const p = s.place;
   const listed = p && PLACES.some(([n]) => n === p.name);
@@ -537,8 +555,10 @@ function defaultWake() { const n = roundedNow(); const usual = atHour(n, wakeHou
 
 function openSheet(entry) {
   sheet = entry
-    ? { id: entry.id, mode: "times", wake: new Date(entry.wake), bed: new Date(entry.bed), hours: Math.round(entryHours(entry) * 4) / 4, quality: entry.quality || 0 }
-    : (() => { const wake = defaultWake(); return { id: null, mode: "hours", wake, bed: new Date(wake - 7.5 * HOUR), hours: 7.5, quality: 0 }; })();
+    ? { id: entry.id, mode: "times", wake: new Date(entry.wake), bed: new Date(entry.bed), hours: Math.round(entryHours(entry) * 4) / 4, quality: entry.quality || 0,
+        early: !!entry.earlyWake, earlyTouched: true }
+    : (() => { const wake = defaultWake(); return { id: null, mode: "hours", wake, bed: new Date(wake - 7.5 * HOUR), hours: 7.5, quality: 0,
+        early: suggestEarly(wake), earlyTouched: false }; })();
   renderSheet();
   document.getElementById("sheet-backdrop").hidden = false;
 }
@@ -576,6 +596,7 @@ function renderSheet() {
       <label class="row">Woke up<input type="datetime-local" data-field="wake" value="${toLocalInput(s.wake)}"></label>
       <p class="note" id="sheet-foot">${sheetFoot()}</p>`;
   }
+  h += `<label class="row">Woke too early, couldn't fall back asleep<span class="switch"><input type="checkbox" data-field="early" ${s.early ? "checked" : ""}><span></span></span></label>`;
   h += `<h3>How rested do you feel?<span>optional</span></h3>
     <div class="rate" role="radiogroup" aria-label="How rested, 1 to 5">${[1, 2, 3, 4, 5].map(i =>
       `<button data-star="${i}" class="${i === s.quality ? "on" : ""}" role="radio" aria-checked="${i === s.quality}">${i}</button>`).join("")}</div>`;
@@ -591,7 +612,7 @@ function updateSheetLive() {
 
 function saveSheet() {
   if (!sheetValid()) return;
-  const entry = { id: sheet.id || String(Date.now()), bed: resolvedBed(), wake: new Date(sheet.wake), quality: sheet.quality || null };
+  const entry = { id: sheet.id || String(Date.now()), bed: resolvedBed(), wake: new Date(sheet.wake), quality: sheet.quality || null, earlyWake: sheet.early || undefined };
   const i = state.entries.findIndex(e => e.id === entry.id);
   if (i >= 0) state.entries[i] = entry; else state.entries.push(entry);
   save(); closeSheet(); render();
@@ -633,6 +654,8 @@ document.getElementById("view").addEventListener("change", ev => {
   const key = el.dataset.setting;
   if (!key) return;
   if (key === "autoClock") state.settings.autoClock = el.checked;
+  if (key === "followLog") state.settings.followLog = el.checked;
+  if (key === "targetWake" && el.value) { const [hh, mm] = el.value.split(":").map(Number); state.settings.targetWake = hh + mm / 60; }
   if (key === "manualWake" && el.value) { const [hh, mm] = el.value.split(":").map(Number); state.settings.manualWake = hh + mm / 60; }
   if (key === "place" && el.value !== "custom") {
     const hit = PLACES.find(([n]) => n === el.value);
@@ -662,9 +685,17 @@ sheetEl.addEventListener("click", ev => {
 sheetEl.addEventListener("input", ev => {
   const f = ev.target.dataset.field;
   if (!f) return;
+  if (f === "early") return;
   if (f === "hours") sheet.hours = parseFloat(ev.target.value);
   if ((f === "wake" || f === "bed") && ev.target.value) sheet[f] = new Date(ev.target.value);
+  if (f === "wake" && !sheet.earlyTouched) {
+    sheet.early = suggestEarly(sheet.wake);
+    const box = sheetEl.querySelector('[data-field="early"]'); if (box) box.checked = sheet.early;
+  }
   updateSheetLive();
+});
+sheetEl.addEventListener("change", ev => {
+  if (ev.target.dataset.field === "early") { sheet.early = ev.target.checked; sheet.earlyTouched = true; }
 });
 document.getElementById("sheet-backdrop").addEventListener("click", ev => { if (ev.target.id === "sheet-backdrop") closeSheet(); });
 document.addEventListener("keydown", ev => { if (ev.key === "Escape" && sheet) closeSheet(); });
